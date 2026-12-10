@@ -40,7 +40,7 @@ FN _auth_users
     ret
 
 # id _auth_attempt(email_ptr, email_len, pass_ptr, pass_len) — 0 on failure.
-# Every user's password is compared in constant time (_ct_eq_slice), whether
+# Every user's password is compared in constant time (_session_ct_eq_slice), whether
 # or not the email matched.
 FN _auth_attempt
     ENTER 48                                # [rsp] email ptr, +8 email len,
@@ -60,15 +60,15 @@ FN _auth_attempt
     mov rdi, qword ptr [rsp]
     mov rsi, qword ptr [rsp + 8]
     mov rdx, qword ptr [rbx + F_USER_EMAIL * 8]
-    call _slice_eq_cstr
+    call _core_slice_eq_cstr
     mov r15, rax                            # email matched
     mov rdi, qword ptr [r12]
-    call _str_len
+    call _core_str_len
     mov rsi, rax
     mov rdi, qword ptr [r12]
     mov rdx, qword ptr [rsp + 16]
     mov rcx, qword ptr [rsp + 24]
-    call _ct_eq_slice
+    call _session_ct_eq_slice
     and rax, r15
     cmovnz r14, r13
     add rbx, USER_FIELDS * 8
@@ -130,17 +130,17 @@ FN _auth_user_row
 #  auth() in views — OBJ_AUTH; methods are (t,a,b) handler(recv, argv, argc)
 # ---------------------------------------------------------------------------
 # auth($guard = null)
-FN _fn_auth
+FN _auth_fn_auth
     mov eax, V_OBJECT
     mov edx, OBJ_AUTH
     xor ecx, ecx
     ret
 
 # ->guard($name = null) — the one guard there is
-FN _aum_guard
-    jmp _fn_auth
+FN _auth_aum_guard
+    jmp _auth_fn_auth
 
-FN _aum_check
+FN _auth_aum_check
     push rbp
     mov rbp, rsp
     call _auth_id
@@ -152,7 +152,7 @@ FN _aum_check
     pop rbp
     ret
 
-FN _aum_guest
+FN _auth_aum_guest
     push rbp
     mov rbp, rsp
     call _auth_id
@@ -165,7 +165,7 @@ FN _aum_guest
     ret
 
 # ->id() — an int, null for a guest
-FN _aum_id
+FN _auth_aum_id
     push rbp
     mov rbp, rsp
     call _auth_id
@@ -179,7 +179,7 @@ FN _aum_id
     ret
 
 # ->user() — the user's row (->id, ->name, ->email), null for a guest
-FN _aum_user
+FN _auth_aum_user
     push rbp
     mov rbp, rsp
     call _auth_user_row

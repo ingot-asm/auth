@@ -1,41 +1,42 @@
 // ============================================================================
 //  Auth's Blade directives — the Auth/View bridge: @auth, @guest, @elseauth,
 //  @elseguest (registered in registry.s here). Uses Auth (_auth_id) and the
-//  View directive API (_if_tail, _bd_else; include/view.inc).
+//  View directive API (_view_if_tail, _view_bd_else; include/view.inc).
 // ============================================================================
 .include "ingot.inc"
+.include "view.inc"
 
 // ---------------------------------------------------------------------------
 //  @auth / @guest [('guard')] ... [@elseauth / @elseguest / @else] ... @endauth
 //  — conditionals like @if (cursor handler(at, end))
 // ---------------------------------------------------------------------------
-FN _bd_auth
+FN _auth_bd_auth
     ENTER
     mov x20, x1
     bl _auth_id
     cmp x0, #0
     cset x0, ne
     mov x1, x20
-    bl _if_tail
+    bl _view_if_tail
     LEAVE
 
-FN _bd_guest
+FN _auth_bd_guest
     ENTER
     mov x20, x1
     bl _auth_id
     cmp x0, #0
     cset x0, eq
     mov x1, x20
-    bl _if_tail
+    bl _view_if_tail
     LEAVE
 
 // @elseauth / @elseguest reached from a branch that ran: like @else
-FN _bd_else_auth
-    b _bd_else
+FN _auth_bd_else_auth
+    b _view_bd_else
 
-// bool _else_auth_cond() — does the @elseauth / @elseguest in _dir_tok hold
-// (_if_tail calls this while looking for the branch to run)
-FN _else_auth_cond
+// bool _auth_else_auth_cond() — does the @elseauth / @elseguest in _dir_tok hold
+// (_view_if_tail calls this while looking for the branch to run)
+FN _auth_else_auth_cond
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     TLA x9, T_dir_tok
