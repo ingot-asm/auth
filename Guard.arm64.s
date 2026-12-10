@@ -1,17 +1,40 @@
 // ============================================================================
 //  Illuminate\Auth\SessionGuard — the demo login. The authenticated user's id
-//  is kept in the session (S_USER); users come from database/tables/users.s.
+//  is kept in the session (S_USER); users come from the app's user provider (USER_PROVIDER).
 //
 //    Auth::attempt($credentials)  -> _auth_attempt(email, len, password, len)
 //    Auth::login($user)           -> _auth_login(id)   (session regenerated)
 //    Auth::logout()               -> _auth_logout()    (session invalidated)
-//    auth()->check() / guest() / user() / id(), @auth, @guest in views
+//    auth()->check() / guest() / user() / id()  (@auth, @guest: Bridge/View)
 //
 //  There is one guard: a guard name (auth('web'), @auth('admin')) is accepted
 //  and ignored.
 // ============================================================================
 .include "ingot.inc"
 .include "session.inc"
+
+// (table, passwords) _auth_users() — the app's user provider (USER_PROVIDER,
+// the `users` registry: the highest order wins), or an empty table, so an
+// app without one simply has no users. Clobbers only x0, x1, x9-x13.
+FN _auth_users
+    REG_BOUNDS x9, x10, users
+    mov x11, #0                     // best record
+1:  cmp x9, x10
+    b.hs 3f
+    cbz x11, 2f
+    ldr x12, [x9, #16]
+    ldr x13, [x11, #16]
+    cmp x12, x13
+    b.lt 21f
+2:  mov x11, x9
+21: add x9, x9, #REG_ENTRY
+    b 1b
+3:  cbz x11, 4f
+    ldp x0, x1, [x11]
+    ret
+4:  LA x0, l_no_users
+    mov x1, #0
+    ret
 
 // id _auth_attempt(email_ptr, email_len, pass_ptr, pass_len) — 0 on failure.
 // Every user's password is compared in constant time (_ct_eq_slice), whether
@@ -22,10 +45,10 @@ FN _auth_attempt
     mov x20, x1
     mov x21, x2
     mov x22, x3
-    LA x23, _User_table
-    ldr x24, [x23, #COLL_COUNT]
-    ldr x25, [x23, #COLL_ROWS]
-    LA x26, _user_passwords
+    bl _auth_users
+    ldr x24, [x0, #COLL_COUNT]
+    ldr x25, [x0, #COLL_ROWS]
+    mov x26, x1                     // password cursor
     mov x27, #0                     // matching id
     mov x28, #1                     // current id
 1:  cmp x28, x24
@@ -71,24 +94,27 @@ FN _auth_id
     TLDG x9, T_sess_cur
     mov x0, #0
     cbz x9, 1f
-    ldr x0, [x9, #S_USER]
-    LA x10, _User_table
-    ldr x10, [x10, #COLL_COUNT]
-    cmp x0, x10
-    csel x0, x0, xzr, ls
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    ldr x14, [x9, #S_USER]
+    bl _auth_users                  // keeps x14
+    ldr x10, [x0, #COLL_COUNT]
+    cmp x14, x10
+    csel x0, x14, xzr, ls
+    ldp x29, x30, [sp], #16
 1:  ret
 
-// row _auth_user_row() — the user's row in _User_table, or 0
+// row _auth_user_row() — the user's row in the provider's table, or 0
 FN _auth_user_row
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl _auth_id
     cbz x0, 9f
-    LA x9, _User_table
-    sub x0, x0, #1
-    ldr x10, [x9, #COLL_ROWS]
+    sub x14, x0, #1
+    bl _auth_users                  // keeps x14
+    ldr x10, [x0, #COLL_ROWS]
     mov x11, #USER_FIELDS * 8
-    madd x0, x0, x11, x10
+    madd x0, x14, x11, x10
 9:  ldp x29, x30, [sp], #16
     ret
 
@@ -146,8 +172,10 @@ FN _aum_user
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl _auth_user_row
-    mov x2, x0
-    LA x1, _User_table
+    mov x14, x0
+    bl _auth_users                  // keeps x14
+    mov x1, x0
+    mov x2, x14
     mov x0, #V_ROW
     cbnz x2, 1f
     mov x0, #V_NULL
@@ -155,49 +183,8 @@ FN _aum_user
 1:  ldp x29, x30, [sp], #16
     ret
 
-// ---------------------------------------------------------------------------
-//  @auth / @guest [('guard')] ... [@elseauth / @elseguest / @else] ... @endauth
-//  — conditionals like @if (cursor handler(at, end))
-// ---------------------------------------------------------------------------
-FN _bd_auth
-    ENTER
-    mov x20, x1
-    bl _auth_id
-    cmp x0, #0
-    cset x0, ne
-    mov x1, x20
-    bl _if_tail
-    LEAVE
-
-FN _bd_guest
-    ENTER
-    mov x20, x1
-    bl _auth_id
-    cmp x0, #0
-    cset x0, eq
-    mov x1, x20
-    bl _if_tail
-    LEAVE
-
-// @elseauth / @elseguest reached from a branch that ran: like @else
-FN _bd_else_auth
-    b _bd_else
-
-// bool _else_auth_cond() — does the @elseauth / @elseguest in _dir_tok hold
-// (_if_tail calls this while looking for the branch to run)
-FN _else_auth_cond
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    TLA x9, T_dir_tok
-    ldr x9, [x9, #DT_NLEN]
-    cmp x9, #8                      // "elseauth"; "elseguest" is 9
-    cset x10, eq
-    str x10, [sp, #-16]!
-    bl _auth_id
-    ldr x10, [sp], #16
-    cmp x0, #0
-    cset x0, ne                     // authenticated
-    eor x0, x0, x10
-    eor x0, x0, #1                  // elseauth: authenticated; elseguest: not
-    ldp x29, x30, [sp], #16
-    ret
+// the users table of an app without a user provider: nobody
+SECTION_CONST
+.p2align 3
+l_no_users:
+    .quad 0, USER_FIELDS, l_no_users, 0

@@ -1,17 +1,43 @@
 # ============================================================================
 #  Illuminate\Auth\SessionGuard — the demo login. The authenticated user's id
-#  is kept in the session (S_USER); users come from database/tables/users.s.
+#  is kept in the session (S_USER); users come from the app's user provider (USER_PROVIDER).
 #
 #    Auth::attempt($credentials)  -> _auth_attempt(email, len, password, len)
 #    Auth::login($user)           -> _auth_login(id)   (session regenerated)
 #    Auth::logout()               -> _auth_logout()    (session invalidated)
-#    auth()->check() / guest() / user() / id(), @auth, @guest in views
+#    auth()->check() / guest() / user() / id()  (@auth, @guest: Bridge/View)
 #
 #  There is one guard: a guard name (auth('web'), @auth('admin')) is accepted
 #  and ignored.
 # ============================================================================
 .include "ingot.inc"
 .include "session.inc"
+
+# (table, passwords) _auth_users() — the app's user provider (USER_PROVIDER,
+# the `users` registry: the highest order wins), or an empty table, so an
+# app without one simply has no users. Clobbers only rax, rdx, rsi, rdi,
+# rcx, r8.
+FN _auth_users
+    REG_BOUNDS rsi, rdi, users
+    xor ecx, ecx                            # best record
+1:  cmp rsi, rdi
+    jae 3f
+    test rcx, rcx
+    jz 2f
+    mov r8, qword ptr [rsi + 16]
+    cmp r8, qword ptr [rcx + 16]
+    jl 21f
+2:  mov rcx, rsi
+21: add rsi, REG_ENTRY
+    jmp 1b
+3:  test rcx, rcx
+    jz 4f
+    mov rax, qword ptr [rcx]
+    mov rdx, qword ptr [rcx + 8]
+    ret
+4:  LA rax, l_no_users
+    xor edx, edx
+    ret
 
 # id _auth_attempt(email_ptr, email_len, pass_ptr, pass_len) — 0 on failure.
 # Every user's password is compared in constant time (_ct_eq_slice), whether
@@ -22,11 +48,11 @@ FN _auth_attempt
     mov qword ptr [rsp + 8], rsi            # +32 user count
     mov qword ptr [rsp + 16], rdx
     mov qword ptr [rsp + 24], rcx
-    LA rax, _User_table
+    call _auth_users
     mov rcx, qword ptr [rax + COLL_COUNT]
     mov qword ptr [rsp + 32], rcx
     mov rbx, qword ptr [rax + COLL_ROWS]    # row cursor
-    LA r12, _user_passwords                 # password cursor
+    mov r12, rdx                            # password cursor
     xor r14d, r14d                          # matching id
     mov r13d, 1                             # current id
 1:  cmp r13, qword ptr [rsp + 32]
@@ -73,15 +99,17 @@ FN _auth_id
     xor eax, eax
     test rcx, rcx
     jz 1f
-    mov rax, qword ptr [rcx + S_USER]
-    LA rdx, _User_table
-    mov rdx, qword ptr [rdx + COLL_COUNT]
-    xor ecx, ecx
-    cmp rax, rdx
-    cmova rax, rcx
+    push qword ptr [rcx + S_USER]
+    call _auth_users
+    pop rcx                                 # the user id
+    mov rax, qword ptr [rax + COLL_COUNT]
+    xor edx, edx
+    cmp rcx, rax
+    cmova rcx, rdx
+    mov rax, rcx
 1:  ret
 
-# row _auth_user_row() — the user's row in _User_table, or 0
+# row _auth_user_row() — the user's row in the provider's table, or 0
 FN _auth_user_row
     push rbp
     mov rbp, rsp
@@ -90,8 +118,11 @@ FN _auth_user_row
     jz 9f
     dec rax
     imul rax, rax, USER_FIELDS * 8
-    LA rcx, _User_table
-    add rax, qword ptr [rcx + COLL_ROWS]
+    push rax
+    call _auth_users
+    pop rcx
+    add rcx, qword ptr [rax + COLL_ROWS]
+    mov rax, rcx
 9:  pop rbp
     ret
 
@@ -152,8 +183,10 @@ FN _aum_user
     push rbp
     mov rbp, rsp
     call _auth_user_row
-    mov rcx, rax
-    LA rdx, _User_table
+    push rax
+    call _auth_users
+    mov rdx, rax                            # the provider's table
+    pop rcx
     mov eax, V_ROW
     test rcx, rcx
     jnz 1f
@@ -162,55 +195,8 @@ FN _aum_user
 1:  pop rbp
     ret
 
-# ---------------------------------------------------------------------------
-#  @auth / @guest [('guard')] ... [@elseauth / @elseguest / @else] ... @endauth
-#  — conditionals like @if (cursor handler(at, end))
-# ---------------------------------------------------------------------------
-FN _bd_auth
-    ENTER
-    mov r12, rsi
-    call _auth_id
-    xor edi, edi
-    test rax, rax
-    setne dil
-    mov rsi, r12
-    call _if_tail
-    LEAVE
-
-FN _bd_guest
-    ENTER
-    mov r12, rsi
-    call _auth_id
-    xor edi, edi
-    test rax, rax
-    sete dil
-    mov rsi, r12
-    call _if_tail
-    LEAVE
-
-# @elseauth / @elseguest reached from a branch that ran: like @else
-FN _bd_else_auth
-    jmp _bd_else
-
-# bool _else_auth_cond() — does the @elseauth / @elseguest in _dir_tok hold
-# (_if_tail calls this while looking for the branch to run)
-FN _else_auth_cond
-    push rbp
-    mov rbp, rsp
-    push rbx
-    sub rsp, 8
-    TLA rax, T_dir_tok
-    xor ebx, ebx
-    cmp qword ptr [rax + DT_NLEN], 8        # "elseauth"; "elseguest" is 9
-    sete bl
-    call _auth_id
-    xor ecx, ecx
-    test rax, rax
-    setne cl                                # authenticated
-    mov eax, ecx
-    xor eax, ebx
-    xor eax, 1                              # elseauth: authenticated; elseguest: not
-    add rsp, 8
-    pop rbx
-    pop rbp
-    ret
+# the users table of an app without a user provider: nobody
+SECTION_CONST
+.p2align 3
+l_no_users:
+    .quad 0, USER_FIELDS, l_no_users, 0
